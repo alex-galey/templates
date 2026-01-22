@@ -1,0 +1,32 @@
+[variables]
+main_domain = "${domain}"
+indexer_username = "${username}${hash:5}"
+indexer_password = "${password:75}"
+api_username = "${username}${hash:8}"
+api_password = "${password:125}"
+
+[[config.domains]]
+serviceName = "wazuh-dashboard"
+port = 80
+host = "${main_domain}"
+
+[config.env]
+INDEXER_USERNAME = "${indexer_username}"
+INDEXER_PASSWORD = "${indexer_password}"
+API_USERNAME = "${api_username}"
+API_PASSWORD = "${api_password}"
+
+[[config.mounts]]
+filePath = "./certs.yml"
+content = """
+nodes:
+  indexer:
+    - name: wazuh.indexer
+      ip: wazuh.indexer
+  server:
+    - name: wazuh.manager
+      ip: wazuh.manager
+  dashboard:
+    - name: wazuh.dashboard
+      ip: wazuh.dashboard
+"""

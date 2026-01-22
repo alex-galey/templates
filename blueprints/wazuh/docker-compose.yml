@@ -1,0 +1,178 @@
+services:
+  # -------------------------------------------------------------------------
+  # Service 1: Certificate Generator (One-time init)
+  # -------------------------------------------------------------------------
+  wazuh-certs-generator:
+    image: wazuh/wazuh-certs-generator:0.0.3
+    hostname: wazuh.certs.generator
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -f /certificates/root-ca.pem ]; then
+          echo "Certificates already exist, skipping generation..."
+          exit 0
+        fi
+        echo "Generating certificates..."
+        /entrypoint.sh
+    volumes:
+      - wazuh-certs:/certificates
+      - ./certs.yml:/config/certs.yml:ro
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /certificates/root-ca.pem"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # -------------------------------------------------------------------------
+  # Service 2: Wazuh Indexer (OpenSearch)
+  # -------------------------------------------------------------------------
+  wazuh-indexer:
+    image: wazuh/wazuh-indexer:4.14.2
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    depends_on:
+      wazuh-certs-generator:
+        condition: service_completed_successfully
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+      node.name: wazuh.indexer
+      cluster.name: wazuh-cluster
+      cluster.initial_cluster_manager_nodes: wazuh.indexer
+      path.data: /var/lib/wazuh-indexer
+      path.logs: /var/log/wazuh-indexer
+      discovery.type: single-node
+      plugins.security.ssl.http.enabled: "true"
+      plugins.security.ssl.http.pemcert_filepath: /usr/share/wazuh-indexer/certs/wazuh.indexer.pem
+      plugins.security.ssl.http.pemkey_filepath: /usr/share/wazuh-indexer/certs/wazuh.indexer-key.pem
+      plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/wazuh-indexer/certs/root-ca.pem
+      plugins.security.ssl.transport.enabled: "true"
+      plugins.security.ssl.transport.pemcert_filepath: /usr/share/wazuh-indexer/certs/wazuh.indexer.pem
+      plugins.security.ssl.transport.pemkey_filepath: /usr/share/wazuh-indexer/certs/wazuh.indexer-key.pem
+      plugins.security.ssl.transport.pemtrustedcas_filepath: /usr/share/wazuh-indexer/certs/root-ca.pem
+      plugins.security.authcz.admin_dn: CN=admin,OU=Wazuh,O=Wazuh,L=California,C=US
+      plugins.security.check_snapshot_restore_write_privileges: "true"
+      plugins.security.enable_snapshot_restore_privilege: "true"
+      plugins.security.nodes_dn: CN=wazuh.indexer,OU=Wazuh,O=Wazuh,L=California,C=US
+      plugins.security.restapi.roles_enabled: '["all_access", "security_rest_api_access"]'
+      plugins.security.system_indices.enabled: "true"
+      plugins.security.system_indices.indices: '[".plugins-ml-config", ".plugins-ml-connector", ".plugins-ml-model-group", ".plugins-ml-model", ".plugins-ml-task", ".plugins-ml-conversation-meta", ".plugins-ml-conversation-interactions", ".plugins-ml-memory-meta", ".plugins-ml-memory-message", ".plugins-ml-stop-words", ".opendistro-alerting-config", ".opendistro-alerting-alert*", ".opendistro-anomaly-results*", ".opendistro-anomaly-detector*", ".opendistro-anomaly-checkpoints", ".opendistro-anomaly-detection-state", ".opendistro-reports-*", ".opensearch-notifications-*", ".opensearch-notebooks", ".opensearch-observability", ".ql-datasources", ".opendistro-asynchronous-search-response*", ".replication-metadata-store", ".opensearch-knn-models", ".geospatial-ip2geo-data*", ".plugins-flow-framework-config", ".plugins-flow-framework-templates", ".plugins-flow-framework-state"]'
+      plugins.security.allow_default_init_securityindex: "true"
+      compatibility.override_main_response_version: "true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - wazuh-certs:/usr/share/wazuh-indexer/certs:ro
+    expose:
+      - 9200
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sku admin:${INDEXER_PASSWORD} https://localhost:9200/_cluster/health | grep -q '\"status\":\"green\"\\|\"status\":\"yellow\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
+  # -------------------------------------------------------------------------
+  # Service 3: Wazuh Manager
+  # -------------------------------------------------------------------------
+  wazuh-manager:
+    image: wazuh/wazuh-manager:4.14.2
+    hostname: wazuh.manager
+    restart: unless-stopped
+    depends_on:
+      wazuh-indexer:
+        condition: service_healthy
+    environment:
+      INDEXER_URL: https://wazuh.indexer:9200
+      INDEXER_USERNAME: ${INDEXER_USERNAME}
+      INDEXER_PASSWORD: ${INDEXER_PASSWORD}
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
+      SSL_KEY: /etc/ssl/filebeat-key.pem
+      API_USERNAME: ${API_USERNAME}
+      API_PASSWORD: ${API_PASSWORD}
+    volumes:
+      - wazuh-manager-api-config:/var/ossec/api/configuration
+      - wazuh-manager-etc:/var/ossec/etc
+      - wazuh-manager-logs:/var/ossec/logs
+      - wazuh-manager-queue:/var/ossec/queue
+      - wazuh-manager-var-multigroups:/var/ossec/var/multigroups
+      - wazuh-manager-integrations:/var/ossec/integrations
+      - wazuh-manager-active-response:/var/ossec/active-response/bin
+      - wazuh-manager-agentless:/var/ossec/agentless
+      - wazuh-manager-wodles:/var/ossec/wodles
+      - wazuh-filebeat-etc:/etc/filebeat
+      - wazuh-filebeat-var:/var/lib/filebeat
+      - wazuh-certs:/etc/ssl:ro
+    expose:
+      - 1514
+      - 1515
+      - 514/udp
+      - 55000
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sku ${API_USERNAME}:${API_PASSWORD} https://localhost:55000/security/user/authenticate | grep -q 'token'"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 180s
+
+  # -------------------------------------------------------------------------
+  # Service 4: Wazuh Dashboard
+  # -------------------------------------------------------------------------
+  wazuh-dashboard:
+    image: wazuh/wazuh-dashboard:4.14.2
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    depends_on:
+      wazuh-manager:
+        condition: service_healthy
+    environment:
+      INDEXER_USERNAME: ${INDEXER_USERNAME}
+      INDEXER_PASSWORD: ${INDEXER_PASSWORD}
+      WAZUH_API_URL: https://wazuh.manager
+      DASHBOARD_USERNAME: kibanaserver
+      DASHBOARD_PASSWORD: kibanaserver
+      API_USERNAME: ${API_USERNAME}
+      API_PASSWORD: ${API_PASSWORD}
+      SERVER_SSL_ENABLED: "false"
+      SERVER_SSL_CERTIFICATE: ""
+      SERVER_SSL_KEY: ""
+      OPENSEARCH_HOSTS: https://wazuh.indexer:9200
+      SERVER_HOST: 0.0.0.0
+    volumes:
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh-dashboard-custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+      - wazuh-certs:/usr/share/wazuh-dashboard/certs:ro
+    ports:
+      - 80
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:5601/api/status | grep -q 'available'"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
+volumes:
+  wazuh-certs:
+  wazuh-indexer-data:
+  wazuh-manager-api-config:
+  wazuh-manager-etc:
+  wazuh-manager-logs:
+  wazuh-manager-queue:
+  wazuh-manager-var-multigroups:
+  wazuh-manager-integrations:
+  wazuh-manager-active-response:
+  wazuh-manager-agentless:
+  wazuh-manager-wodles:
+  wazuh-filebeat-etc:
+  wazuh-filebeat-var:
+  wazuh-dashboard-config:
+  wazuh-dashboard-custom:

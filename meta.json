@@ -6188,6 +6188,26 @@
     ]
   },
   {
+    "id": "wazuh",
+    "name": "Wazuh",
+    "version": "4.14.2",
+    "description": "Open-source security platform providing unified XDR and SIEM protection with threat detection, integrity monitoring, and compliance features.",
+    "logo": "logo.svg",
+    "links": {
+      "github": "https://github.com/wazuh/wazuh",
+      "website": "https://wazuh.com/",
+      "docs": "https://documentation.wazuh.com/"
+    },
+    "tags": [
+      "security",
+      "siem",
+      "xdr",
+      "monitoring",
+      "threat-detection",
+      "compliance"
+    ]
+  },
+  {
     "id": "windows",
     "name": "Windows (dockerized)",
     "version": "4.00",
